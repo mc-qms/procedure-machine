@@ -15,7 +15,7 @@ Usage:
 Inputs (in the session folder):
   purpose_scope.json   - confirmed purpose / scope / type / template /
                          authority route / work mode, verbatim.
-  docsrc_cache.json    - docsrc.py 2.1 cache. Run docsrc.py intake in
+  docsrc_cache.json    - docsrc.py cache. Run docsrc.py intake in
                          the session folder first, so the cache lands
                          here (per-session cache, not a shared file).
 
@@ -297,9 +297,33 @@ def chunk_lines(rec):
 
 
 def section_text(rec, start_line, end_line):
+    # Rendered from the Markdown working copy when the cache carries
+    # one (docsrc md_lines): heading lines keep their '#' marks and
+    # each table run gains its separator row. The wording is
+    # unchanged - the marks are structure, not edits - and the
+    # verbatim baseline in docsrc is untouched. Caches without
+    # md_lines fall back to the raw extracted lines below.
+    md = rec.get("md_lines")
+    lines = rec.get("lines", [])
+    if md and len(md) == len(lines):
+        out = []
+        i = start_line
+        while i < end_line:
+            t = md[i] if 0 <= i < len(md) else ""
+            if t.strip().startswith("| "):
+                rows = []
+                while i < end_line and md[i].strip().startswith("| "):
+                    rows.append(md[i])
+                    i += 1
+                out.append(rows[0])
+                out.append("|" + "---|" * (rows[0].count("|") - 1))
+                out.extend(rows[1:])
+                continue
+            out.append(t)
+            i += 1
+        return "\n".join(out).strip()
     # docsrc lines are [page, text, ...] - page may be None, and a
     # third element may be present. Only the first two are used here.
-    lines = rec.get("lines", [])
     out = []
     for entry in lines[start_line:end_line]:
         out.append(entry[1] if len(entry) > 1 else "")

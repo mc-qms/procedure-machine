@@ -245,7 +245,29 @@ def section_range(rec, anchor):
 
 
 def section_text(rec, start, end):
+    # Same rendering rule as packet.py: from the Markdown working
+    # copy (docsrc md_lines) when the cache carries one, so sections
+    # fetched here arrive with the same structure as the packet's.
+    # Wording unchanged; raw lines are the fallback for older caches.
+    md = rec.get("md_lines")
     lines = rec.get("lines", [])
+    if md and len(md) == len(lines):
+        out = []
+        i = start
+        while i < end:
+            t = md[i] if 0 <= i < len(md) else ""
+            if t.strip().startswith("| "):
+                rows = []
+                while i < end and md[i].strip().startswith("| "):
+                    rows.append(md[i])
+                    i += 1
+                out.append(rows[0])
+                out.append("|" + "---|" * (rows[0].count("|") - 1))
+                out.extend(rows[1:])
+                continue
+            out.append(t)
+            i += 1
+        return "\n".join(out).strip()
     return "\n".join(
         (entry[1] if len(entry) > 1 else "")
         for entry in lines[start:end]).strip()

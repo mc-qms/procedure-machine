@@ -17,7 +17,7 @@ Cache: ./docsrc_cache.json. If it is missing, the sandbox has reset; re-run inta
 import sys, os, re, json, glob, zipfile, hashlib, difflib, datetime
 import xml.etree.ElementTree as ET
 
-VERSION = "2.2"
+VERSION = "2.3"
 CACHE = "docsrc_cache.json"
 SEARCH_DIRS = ["/mnt/user-data/uploads", "/mnt/data", "."]
 EXCLUDE_RE = re.compile(r"(^rev_|^rev\d*\.txt$|skill\.md$|^docsrc)", re.I)
@@ -366,49 +366,63 @@ def build_anchors(lines):
     return anchors
 
 
+def render_md_lines(lines):
+    """Per-line Markdown rendering, parallel to the extracted lines.
+
+    Heading lines gain their '#' prefix (DOCX heading styles first,
+    then detected section anchors at levels 1-2 with heading-like
+    titles); every other line is carried as written. Table separator
+    rows and blank lines are layout, not lines: to_markdown adds
+    them for the whole-document copy, and section renderers add
+    separators when they join a range."""
+    anchors = {a["line"]: a for a in build_anchors(lines)}
+    out = []
+    for i, entry in enumerate(lines):
+        text = entry[1] if len(entry) > 1 else ""
+        hl = entry[2] if len(entry) > 2 else None
+        t = text.strip()
+        a = anchors.get(i)
+        if t.startswith("#") or t.startswith("| "):
+            out.append(text)
+        elif hl is not None:
+            out.append("#" * max(1, min(hl + 1, 6)) + " " + t)
+        elif (a is not None and a["level"] <= 2 and len(a["title"]) <= 60
+              and not a["title"].endswith(".")):
+            out.append("#" * (a["level"] + 1) + " " + t)
+        else:
+            out.append(text)
+    return out
+
+
 def to_markdown(rec):
     """Render a file's extracted lines as a Markdown working copy.
 
-    Deterministic: headings come from DOCX heading styles or from
-    detected section anchors (levels 1-2 with heading-like titles),
-    DOCX tables (already pipe-delimited) gain a separator row, and
-    bullets and numbering stay as written. The verbatim lines in the
-    cache are untouched; this is the reading copy the machine works
-    from, not a replacement baseline."""
-    lines = rec["lines"]
-    anchors = {a["line"]: a for a in build_anchors(lines)}
+    Deterministic: built from render_md_lines, with a separator row
+    after the first row of each table and blank lines around
+    headings. The verbatim lines in the cache are untouched; this
+    is the reading copy the machine works from, not a replacement
+    baseline."""
+    md = render_md_lines(rec["lines"])
     out, i = [], 0
-    while i < len(lines):
-        text = lines[i][1]
-        hl = lines[i][2] if len(lines[i]) > 2 else None
-        t = text.strip()
+    while i < len(md):
+        t = md[i].strip()
         if t.startswith("| "):
             rows = []
-            while i < len(lines) and lines[i][1].strip().startswith("| "):
-                rows.append(lines[i][1].strip())
+            while i < len(md) and md[i].strip().startswith("| "):
+                rows.append(md[i])
                 i += 1
             out.append(rows[0])
             out.append("|" + "---|" * (rows[0].count("|") - 1))
             out.extend(rows[1:])
             out.append("")
             continue
-        heading = None
         if t.startswith("#"):
-            heading = t  # already Markdown
-        elif hl is not None:
-            heading = "#" * max(1, min(hl + 1, 6)) + " " + t
-        else:
-            a = anchors.get(i)
-            if a is not None and a["level"] <= 2 and len(a["title"]) <= 60 \
-                    and not a["title"].endswith("."):
-                heading = "#" * (a["level"] + 1) + " " + t
-        if heading is not None:
             if out and out[-1] != "":
                 out.append("")
-            out.append(heading)
+            out.append(md[i])
             out.append("")
         else:
-            out.append(text)
+            out.append(md[i])
         i += 1
     while out and out[-1] == "":
         out.pop()
@@ -499,6 +513,7 @@ def cmd_intake(args):
         chars = sum(len(l[1]) for l in rec["lines"])
         rec["anchors"] = build_anchors(rec["lines"]) if rec["lines"] else []
         if rec["lines"] and not rec.get("error"):
+            rec["md_lines"] = render_md_lines(rec["lines"])
             rec["markdown"] = to_markdown(rec)
             rec["markdown_chars"] = len(rec["markdown"])
             rec.setdefault("notes", []).append(
