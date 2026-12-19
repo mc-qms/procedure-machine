@@ -17,7 +17,7 @@ Cache: ./docsrc_cache.json. If it is missing, the sandbox has reset; re-run inta
 import sys, os, re, json, glob, zipfile, hashlib, difflib, datetime
 import xml.etree.ElementTree as ET
 
-VERSION = "2.3"
+VERSION = "2.4"
 CACHE = "docsrc_cache.json"
 SEARCH_DIRS = ["/mnt/user-data/uploads", "/mnt/data", "."]
 EXCLUDE_RE = re.compile(r"(^rev_|^rev\d*\.txt$|skill\.md$|^docsrc)", re.I)
@@ -82,6 +82,26 @@ def to_roman(n):
             out += s
             n -= v
     return out
+
+
+ROMAN_RE = re.compile(r"^\s*([IVX]{1,5})\.\s+(\S.*)$")
+ROMAN_VALS = {"I": 1, "V": 5, "X": 10, "L": 50, "C": 100, "D": 500, "M": 1000}
+
+
+def roman_val(s):
+    """Value of a canonical roman numeral (I, II, III, IV, V, ...),
+    or None when the string is not one. Canonical check: the value
+    must re-render to the same string, so IIII and VX are rejected."""
+    total, prev = 0, 0
+    for ch in reversed(s):
+        v = ROMAN_VALS.get(ch)
+        if v is None:
+            return None
+        total += -v if v < prev else v
+        prev = max(prev, v)
+    if total < 1 or to_roman(total).upper() != s:
+        return None
+    return total
 
 
 def fmt_num(n, fmt):
@@ -345,6 +365,28 @@ def build_anchors(lines):
     for i, (pg, t, hl) in enumerate(lines):
         if t.startswith("|"):
             continue
+        rm = ROMAN_RE.match(t)
+        if rm and hl is None:
+            # Part-level headings in FDA-style documents ("I.
+            # INTRODUCTION"). Guards: a canonical numeral I-XX, no
+            # table-of-contents dot leaders, and a title that is
+            # mostly capitals, so ordinary text starting with a
+            # roman-looking word never becomes a section. A wrapped
+            # table-of-contents entry carries its dot leaders on the
+            # next line, so that line is checked too. A trailing
+            # margin line number is stripped from the title.
+            rv = roman_val(rm.group(1))
+            title = re.sub(r"\s+\d+$", "", rm.group(2).strip())
+            letters = [c for c in title if c.isalpha()]
+            caps = sum(1 for c in letters if c.isupper())
+            nxt = lines[i + 1][1] if i + 1 < len(lines) else ""
+            if (rv is not None and rv <= 20 and "..." not in t
+                    and "..." not in nxt
+                    and letters and caps >= 0.8 * len(letters)
+                    and len(title) <= 60 and not title.endswith(".")):
+                anchors.append({"id": rm.group(1), "level": 1,
+                                "title": title[:80], "line": i})
+                continue
         m = ANCHOR_RE.match(t)
         if m:
             sid = norm_id(m.group(1))
@@ -357,7 +399,8 @@ def build_anchors(lines):
                 continue  # measurement or sentence fragment, not a section
             if lvl > 1 and hl is None:
                 top = int(sid.split(".")[0])
-                prev_tops = [int(a["id"].split(".")[0]) for a in anchors if a["id"]]
+                prev_tops = [int(a["id"].split(".")[0]) for a in anchors
+                             if a["id"] and a["id"].split(".")[0].isdigit()]
                 if prev_tops and top < max(prev_tops):
                     continue  # numbering runs backward, e.g. "2.5 mg" under section 4
             anchors.append({"id": sid, "level": lvl, "title": title[:80], "line": i})
@@ -680,7 +723,8 @@ def cmd_check(args):
     lines = rec["lines"]
     print(f"CHECK: {name}")
     issues, last = [], {}
-    for a in [x for x in rec["anchors"] if x["id"]]:
+    for a in [x for x in rec["anchors"]
+              if x["id"] and x["id"].split(".")[-1].isdigit()]:
         parts = a["id"].split(".")
         parent = ".".join(parts[:-1])
         prev = last.get(parent)
