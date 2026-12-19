@@ -3,6 +3,7 @@
 
 Commands
   intake [paths...]                 Extract supplied files, build the cache, print the read record.
+  markdown FILE                     Print the Markdown working copy built at intake.
   outline FILE                      List detected sections for a file.
   get FILE SECTION | --lines A-B    Print verbatim baseline text for a section or line range.
   find FILE TEXT [--context N] [--regex]  Locate wording (literal unless --regex) with section/page.
@@ -16,7 +17,7 @@ Cache: ./docsrc_cache.json. If it is missing, the sandbox has reset; re-run inta
 import sys, os, re, json, glob, zipfile, hashlib, difflib, datetime
 import xml.etree.ElementTree as ET
 
-VERSION = "2.1"
+VERSION = "2.2"
 CACHE = "docsrc_cache.json"
 SEARCH_DIRS = ["/mnt/user-data/uploads", "/mnt/data", "."]
 EXCLUDE_RE = re.compile(r"(^rev_|^rev\d*\.txt$|skill\.md$|^docsrc)", re.I)
@@ -365,6 +366,55 @@ def build_anchors(lines):
     return anchors
 
 
+def to_markdown(rec):
+    """Render a file's extracted lines as a Markdown working copy.
+
+    Deterministic: headings come from DOCX heading styles or from
+    detected section anchors (levels 1-2 with heading-like titles),
+    DOCX tables (already pipe-delimited) gain a separator row, and
+    bullets and numbering stay as written. The verbatim lines in the
+    cache are untouched; this is the reading copy the machine works
+    from, not a replacement baseline."""
+    lines = rec["lines"]
+    anchors = {a["line"]: a for a in build_anchors(lines)}
+    out, i = [], 0
+    while i < len(lines):
+        text = lines[i][1]
+        hl = lines[i][2] if len(lines[i]) > 2 else None
+        t = text.strip()
+        if t.startswith("| "):
+            rows = []
+            while i < len(lines) and lines[i][1].strip().startswith("| "):
+                rows.append(lines[i][1].strip())
+                i += 1
+            out.append(rows[0])
+            out.append("|" + "---|" * (rows[0].count("|") - 1))
+            out.extend(rows[1:])
+            out.append("")
+            continue
+        heading = None
+        if t.startswith("#"):
+            heading = t  # already Markdown
+        elif hl is not None:
+            heading = "#" * max(1, min(hl + 1, 6)) + " " + t
+        else:
+            a = anchors.get(i)
+            if a is not None and a["level"] <= 2 and len(a["title"]) <= 60 \
+                    and not a["title"].endswith("."):
+                heading = "#" * (a["level"] + 1) + " " + t
+        if heading is not None:
+            if out and out[-1] != "":
+                out.append("")
+            out.append(heading)
+            out.append("")
+        else:
+            out.append(text)
+        i += 1
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out) + "\n"
+
+
 def section_range(rec, key):
     anchors, n = rec["anchors"], len(rec["lines"])
     k = norm_id(key) if re.match(r"^[\d.]+$", key.strip()) else None
@@ -448,6 +498,11 @@ def cmd_intake(args):
             rec = {"type": ext, "lines": [], "error": f"Extraction failed: {e}"}
         chars = sum(len(l[1]) for l in rec["lines"])
         rec["anchors"] = build_anchors(rec["lines"]) if rec["lines"] else []
+        if rec["lines"] and not rec.get("error"):
+            rec["markdown"] = to_markdown(rec)
+            rec["markdown_chars"] = len(rec["markdown"])
+            rec.setdefault("notes", []).append(
+                f"Markdown working copy built at intake: {rec['markdown_chars']} chars.")
         if rec.get("error") or chars == 0:
             status = "UNREADABLE"
         elif rec.get("empty_pages"):
@@ -481,6 +536,17 @@ def cmd_intake(args):
             print(f"- {name}: {st}. {why}")
         print("Ask the user for a .docx/text-based PDF or pasted text for each blocked file.")
     print(f"\nCache written: {CACHE} ({len(cache['files'])} file(s) on record)")
+
+
+def cmd_markdown(args):
+    if not args:
+        die("usage: markdown FILE")
+    cache = load_cache()
+    name, rec = pick(cache, args[0])
+    if rec["status"] == "UNREADABLE":
+        die(f"BLOCKED: {name} is UNREADABLE. No Markdown copy available.")
+    md = rec.get("markdown") or to_markdown(rec)
+    sys.stdout.write(md if md.endswith("\n") else md + "\n")
 
 
 def cmd_outline(args):
@@ -648,7 +714,7 @@ def main():
         print(__doc__)
         return
     cmd, args = sys.argv[1], sys.argv[2:]
-    fn = {"intake": cmd_intake, "outline": cmd_outline, "get": cmd_get, "find": cmd_find,
+    fn = {"intake": cmd_intake, "markdown": cmd_markdown, "outline": cmd_outline, "get": cmd_get, "find": cmd_find,
           "redline": cmd_redline, "check": cmd_check}.get(cmd)
     if not fn:
         die(f"Unknown command '{cmd}'.\n{__doc__}")
